@@ -2,7 +2,6 @@
 //! DER (PKCS#8 v1 / SubjectPublicKeyInfo) and PEM formats.
 
 use core::convert::TryInto;
-use core::fmt;
 
 use pem::PemError;
 use sha2::{Digest, Sha512};

@@ -1,6 +1,6 @@
 use rand_core::{CryptoRng, RngCore, TryRngCore};
-use aes_gcm::aead::{self, generic_array::GenericArray, Aead};
-use aes_gcm::{Aes256Gcm, KeyInit};
+use aes_gcm::aead::{self, Aead, Nonce};
+use aes_gcm::{Aes256Gcm, KeyInit, Key};
 use hkdf::Hkdf;
 use sha2::Sha256;
 
@@ -22,35 +22,36 @@ pub(crate) fn aes_encrypt<R: CryptoRng + RngCore>(
   msg: &[u8],
   rng: &mut R,
 ) -> Result<Vec<u8>, Error> {
-  let key = GenericArray::from_slice(key);
+  let key: &Key<Aes256Gcm> = key.into();
   let aead = Aes256Gcm::new(key);
 
   let mut nonce = [0u8; AES_IV_LENGTH];
   rng
     .try_fill_bytes(&mut nonce)
     .map_err(|_| Error::EncryptionFailedRng)?;
-  let nonce = GenericArray::from_slice(&nonce);
+  let nonce: Nonce<Aes256Gcm> = nonce.into();
 
   let ciphertext = aead
-    .encrypt(nonce, msg)
+    .encrypt(&nonce, msg)
     .map_err(|_| Error::EncryptionFailed)?;
 
   let mut output = Vec::with_capacity(AES_IV_LENGTH + ciphertext.len());
 
-  output.extend(nonce);
+  output.extend_from_slice(&nonce);
   output.extend(ciphertext);
 
   Ok(output)
 }
 
 pub(crate) fn aes_decrypt(key: &AesKey, ciphertext: &[u8]) -> Result<Vec<u8>, aead::Error> {
-  let key = GenericArray::from_slice(key);
+  let key: &Key<Aes256Gcm> = key.into();
   let aead = Aes256Gcm::new(key);
 
-  let nonce = GenericArray::from_slice(&ciphertext[..AES_IV_LENGTH]);
+  let nonce = Nonce::<Aes256Gcm>::try_from(&ciphertext[..AES_IV_LENGTH])
+    .map_err(|_| aead::Error)?;
   let encrypted = &ciphertext[AES_IV_LENGTH..];
 
-  let decrypted = aead.decrypt(nonce, encrypted)?;
+  let decrypted = aead.decrypt(&nonce, encrypted)?;
 
   Ok(decrypted)
 }

@@ -12,6 +12,7 @@ repository = "https://github.com/normano/ecies_25519"
 documentation = "https://docs.rs/ecies_25519"
 keywords = ["ecies", "x25519", "aes", "gcm", "encryption"]
 categories = ["cryptography", "encoding"]
+include = ["/src/**/*.rs", "/Cargo.toml", "/LICENSE", "/README.md", "/API_REFERENCE.md"]
 
 [dependencies]
 aes-gcm = { version = "^0.11" }

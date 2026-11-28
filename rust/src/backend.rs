@@ -1,4 +1,4 @@
-use rand_core::{CryptoRng, RngCore, TryRngCore};
+use rand_core::{CryptoRng, Rng};
 use aes_gcm::aead::{self, Aead, Nonce};
 use aes_gcm::{Aes256Gcm, KeyInit, Key};
 use hkdf::Hkdf;
@@ -17,7 +17,7 @@ pub(crate) fn hkdf_sha256(master: &[u8], hkdf_info: &[u8]) -> AesKey {
   out
 }
 
-pub(crate) fn aes_encrypt<R: CryptoRng + RngCore>(
+pub(crate) fn aes_encrypt<R: CryptoRng + Rng>(
   key: &AesKey,
   msg: &[u8],
   rng: &mut R,
@@ -26,9 +26,7 @@ pub(crate) fn aes_encrypt<R: CryptoRng + RngCore>(
   let aead = Aes256Gcm::new(key);
 
   let mut nonce = [0u8; AES_IV_LENGTH];
-  rng
-    .try_fill_bytes(&mut nonce)
-    .map_err(|_| Error::EncryptionFailedRng)?;
+  rng.fill_bytes(&mut nonce);
   let nonce: Nonce<Aes256Gcm> = nonce.into();
 
   let ciphertext = aead

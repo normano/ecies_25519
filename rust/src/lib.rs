@@ -5,13 +5,13 @@
 //! ## Example Usage
 //! ```rust
 //! use rand::SeedableRng;
-//! use rand_core::{OsRng, TryRngCore};
+//! use rand::rngs::SysRng;
+//! use rand_core::TryRng;
 //! use ecies_25519::{EciesX25519, generate_keypair, parse_public_key, parse_private_key};
 //! use rand_chacha::ChaCha8Rng;
 //!
-//!  let mut os_rng = rand_core::OsRng::default();
 //!  let mut seed_prod = [0u8; 32];
-//!  os_rng.try_fill_bytes(&mut seed_prod);
+//!  SysRng.try_fill_bytes(&mut seed_prod).unwrap();
 //!
 //! let mut cha_rng = ChaCha8Rng::from_seed(seed_prod);
 //!
@@ -43,7 +43,7 @@ mod backend;
 mod parser;
 
 pub use parser::{parse_private_key, parse_public_key, KeyPairDer, PublicKey, StaticSecret, KeyParsingError};
-use rand_core::{CryptoRng, RngCore};
+use rand_core::{CryptoRng, Rng};
 pub use {rand, rand_core};
 
 use backend::*;
@@ -61,7 +61,7 @@ type AesKey = [u8; 32];
 /// Generate a keypair, ready for use in ECIES
 pub fn generate_keypair<T>(csprng: &mut T) -> KeyPairDer
 where
-  T: RngCore + CryptoRng,
+  T: Rng + CryptoRng,
 {
   return parser::generate_x25519_keypair_der(csprng);
 }
@@ -70,8 +70,11 @@ fn generate_shared(secret: &StaticSecret, public: &PublicKey) -> x25519_dalek::S
   return secret.diffie_hellman(&public);
 }
 
-fn encapsulate(sk: &StaticSecret, peer_pk: &PublicKey, hkdf_info: &[u8]) -> AesKey {
+fn encapsulate(sk: &StaticSecret, peer_pk: &PublicKey, hkdf_info: &[u8]) -> Result<AesKey, Error> {
   let shared_point = generate_shared(sk, peer_pk);
+  if !shared_point.was_contributory() {
+    return Err(Error::InvalidPublicKeyBytes);
+  }
 
   let pk = PublicKey::from(sk);
 
@@ -79,17 +82,20 @@ fn encapsulate(sk: &StaticSecret, peer_pk: &PublicKey, hkdf_info: &[u8]) -> AesK
   master[..32].clone_from_slice(pk.as_bytes());
   master[32..].clone_from_slice(shared_point.as_bytes());
 
-  return hkdf_sha256(&master, hkdf_info);
+  return Ok(hkdf_sha256(&master, hkdf_info));
 }
 
-fn decapsulate(sk: &StaticSecret, peer_pk: &PublicKey, hkdf_info: &[u8]) -> AesKey {
+fn decapsulate(sk: &StaticSecret, peer_pk: &PublicKey, hkdf_info: &[u8]) -> Result<AesKey, Error> {
   let shared_point = generate_shared(sk, peer_pk);
+  if !shared_point.was_contributory() {
+    return Err(Error::InvalidPublicKeyBytes);
+  }
 
   let mut master = [0u8; 32 * 2];
   master[..32].clone_from_slice(peer_pk.as_bytes());
   master[32..].clone_from_slice(shared_point.as_bytes());
 
-  return hkdf_sha256(&master, hkdf_info);
+  return Ok(hkdf_sha256(&master, hkdf_info));
 }
 
 /// Error types
@@ -101,10 +107,6 @@ pub enum Error {
   #[error("ecies-rd25519: encryption failed")]
   EncryptionFailed,
 
-  /// Encryption failed - RNG error
-  #[error("ecies-rd25519: encryption failed - RNG error")]
-  EncryptionFailedRng,
-
   /// Decryption failed
   #[error("ecies-rd25519: decryption failed")]
   DecryptionFailed,
@@ -113,13 +115,9 @@ pub enum Error {
   #[error("ecies-rd25519: decryption failed - ciphertext too short")]
   DecryptionFailedCiphertextShort,
 
-  /// Invalid public key bytes
+  /// The public key is a low-order point, so the X25519 shared secret is all zeros
   #[error("ecies-rd25519: invalid public key bytes")]
   InvalidPublicKeyBytes,
-
-  /// Invalid secret key bytes
-  #[error("ecies-rd25519: invalid secret key bytes")]
-  InvalidSecretKeyBytes,
 }
 
 pub struct EciesX25519 {
@@ -134,7 +132,7 @@ impl EciesX25519 {
   }
 
   /// Encrypt a message using ECIES, it can only be decrypted by the receiver's SecretKey.
-  pub fn encrypt<R: CryptoRng + RngCore>(
+  pub fn encrypt<R: CryptoRng + Rng>(
     &self,
     receiver_pub: &PublicKey,
     msg: &[u8],
@@ -142,7 +140,7 @@ impl EciesX25519 {
   ) -> Result<Vec<u8>, Error> {
     let eph_key_pair = generate_keypair(rng);
     let priv_key = parse_private_key(&eph_key_pair.private_der).unwrap();
-    let aes_key = encapsulate(&priv_key, &receiver_pub, self.hkdf_info.as_slice());
+    let aes_key = encapsulate(&priv_key, &receiver_pub, self.hkdf_info.as_slice())?;
 
     let encrypted_data = aes_encrypt(&aes_key, msg, rng)?;
 
@@ -164,7 +162,7 @@ impl EciesX25519 {
     eph_pk.copy_from_slice(&packed_msg[..PUBLIC_KEY_LENGTH]);
     let ephemeral_pk = PublicKey::from(eph_pk);
 
-    let aes_key = decapsulate(&receiver_sk, &ephemeral_pk, self.hkdf_info.as_slice());
+    let aes_key = decapsulate(&receiver_sk, &ephemeral_pk, self.hkdf_info.as_slice())?;
 
     let encrypted = &packed_msg[PUBLIC_KEY_LENGTH..];
     let decrypted = aes_decrypt(&aes_key, encrypted).map_err(|_| Error::DecryptionFailed)?;
@@ -179,7 +177,7 @@ pub mod tests {
   use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
   use rand::SeedableRng;
   use rand_chacha::ChaCha8Rng;
-  use rand_core::RngCore; // For fill_bytes
+  use rand_core::Rng; // For fill_bytes
 
   // --- Test Constants ---
   const TEST_SEED: [u8; 32] = [42u8; 32]; // Use a fixed seed for deterministic tests
@@ -195,7 +193,7 @@ pub mod tests {
   // Generate and parse a keypair for tests, panicking on failure (acceptable in tests)
   fn generate_test_keys<R>(rng: &mut R) -> (StaticSecret, PublicKey)
   where
-    R: RngCore + CryptoRng, // Specify bounds here
+    R: Rng + CryptoRng, // Specify bounds here
   {
     let kp_der = generate_keypair(rng); // generate_keypair likely already uses a where clause or accepts impl Trait correctly
     let sk =
@@ -527,4 +525,105 @@ pub mod tests {
 
     assert_eq!(decrypted_data.as_str(), expected_data);
   }
+
+  fn decrypt_static_vector(recv_priv_key: [u8; 32], packed_b64: &str) -> String {
+    let packed_msg = BASE64_STANDARD.decode(packed_b64).unwrap();
+    let decrypted = EciesX25519::new()
+      .decrypt(&StaticSecret::from(recv_priv_key), &packed_msg)
+      .expect("Static vector decryption failed");
+    String::from_utf8(decrypted).unwrap()
+  }
+
+  // Vector from java/src/test/.../EciesX25519Test.java decryptsStaticData.
+  #[test]
+  fn decrypts_java_static_vector() {
+    let recv_priv_key = [
+      -105i8, -78, 52, -72, 122, 50, 96, 47, -64, 82, 89, 47, -72, -53, -17, 44, 0, 91, -33, -24, -82, -70, 64, -19,
+      11, 37, 7, 99, -32, -61, -35, -85,
+    ]
+    .map(|b| b as u8);
+    let decrypted = decrypt_static_vector(
+      recv_priv_key,
+      "itnwVyRGl7GNW6FMRCy6tao9kx+jOSRMZ2l4mBJlbWASmybkTYjXz9k2p3GVCUFGwR+Kwmd5xBQELMpIJNiipbCFeRqmwd4=",
+    );
+    assert_eq!(decrypted, "Hello World");
+  }
+
+  // Vector from nodejs/test/index.ts "Decrypt data with static private key".
+  #[test]
+  fn decrypts_nodejs_static_vector() {
+    let recv_priv_key = [
+      204, 18, 110, 7, 57, 237, 146, 88, 194, 199, 56, 170, 190, 154, 132, 17, 144, 86, 103, 166, 188, 35, 222, 153,
+      86, 87, 138, 200, 23, 102, 145, 161,
+    ];
+    let decrypted = decrypt_static_vector(
+      recv_priv_key,
+      "iKpx6k75mJBp0xmaW/lAlHDcbDr0GcWoY7IkrSta5WMG0n+CM4rYyJPtO3MBr+/Wyi+ma5c6cIfkwHhwPRy4ylXRC7tlgv4=",
+    );
+    assert_eq!(decrypted, "Hello World");
+  }
+
+  fn from_hex(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+  }
+
+  // Expected bytes produced by ecies_25519 0.2.6 (rand 0.9) from the same seed.
+  const SEEDED_PUBLIC_DER: &str =
+    "302a300506032b656e03210047e22dfaeedc55eb709227a359f112e82cc837c2b3fa9c303c8abed986a7216a";
+  const SEEDED_PRIVATE_DER: &str =
+    "302e020100300506032b656e04220420e4d0cb593fbc1e39e64381da8b37f5d4d782090cd9f9744aa9fbfa1dba97985a";
+  const SEEDED_CIPHERTEXT: &str = "89b1e1a009de81ce4378af1b031260d1aaabf68bf29978149e29c0c0e13c0f1cf0b46f9960c0dc95ee3fa6d5a832653c3efd92c33ffd0570d18fb32b8855ab43a67132c342679746";
+
+  #[test]
+  fn generate_keypair_output_is_fixed_for_a_seed() {
+    let mut rng = ChaCha8Rng::from_seed([7u8; 32]);
+    let kp = generate_keypair(&mut rng);
+    assert_eq!(kp.public_der, from_hex(SEEDED_PUBLIC_DER));
+    assert_eq!(kp.private_der, from_hex(SEEDED_PRIVATE_DER));
+  }
+
+  #[test]
+  fn encrypt_output_is_fixed_for_a_seed() {
+    let mut rng = ChaCha8Rng::from_seed([7u8; 32]);
+    let kp = generate_keypair(&mut rng);
+    let recv_pub = parse_public_key(&kp.public_der).unwrap();
+    let ciphertext = EciesX25519::new().encrypt(&recv_pub, b"known answer", &mut rng).unwrap();
+    assert_eq!(ciphertext, from_hex(SEEDED_CIPHERTEXT));
+  }
+
+  // u = 0 and u = 1: X25519 with either gives an all-zero shared secret for every scalar.
+  const LOW_ORDER_POINTS: [[u8; 32]; 2] = [[0u8; 32], {
+    let mut p = [0u8; 32];
+    p[0] = 1;
+    p
+  }];
+
+  #[test]
+  fn encrypt_rejects_low_order_receiver_key() {
+    let mut rng = test_rng();
+    for point in LOW_ORDER_POINTS {
+      let result = EciesX25519::new().encrypt(&PublicKey::from(point), b"msg", &mut rng);
+      assert!(matches!(result, Err(Error::InvalidPublicKeyBytes)), "{:?}", result);
+    }
+  }
+
+  #[test]
+  fn decrypt_rejects_low_order_ephemeral_key() {
+    let (receiver_sk, _) = generate_test_keys(&mut test_rng());
+    let mut rng = test_rng();
+    for point in LOW_ORDER_POINTS {
+      let mut master = [0u8; 64];
+      master[..32].copy_from_slice(&point);
+      let aes_key = hkdf_sha256(&master, b"ecies_x25519");
+      let mut packed = point.to_vec();
+      packed.extend(aes_encrypt(&aes_key, b"forged", &mut rng).unwrap());
+
+      let result = EciesX25519::new().decrypt(&receiver_sk, &packed);
+      assert!(matches!(result, Err(Error::InvalidPublicKeyBytes)), "{:?}", result);
+    }
+  }
 }
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

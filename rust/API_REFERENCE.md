@@ -16,7 +16,7 @@ The main struct for performing ECIES operations.
 *   **`EciesX25519::new() -> Self`**
     *   Creates a new instance with default settings (uses `"ecies_x25519"` as HKDF info).
 
-*   **`ecies_inst.encrypt<R: CryptoRng + RngCore>(&self, receiver_pub: &PublicKey, msg: &[u8], rng: &mut R) -> Result<Vec<u8>, Error>`**
+*   **`ecies_inst.encrypt<R: CryptoRng + Rng>(&self, receiver_pub: &PublicKey, msg: &[u8], rng: &mut R) -> Result<Vec<u8>, Error>`**
     *   Encrypts the byte slice `msg` for the recipient identified by `receiver_pub`.
     *   Requires a cryptographically secure random number generator `rng`.
     *   **Process:**
@@ -25,7 +25,7 @@ The main struct for performing ECIES operations.
         3.  Derives an AES-256-GCM key using HKDF-SHA256 from the ECDH shared secret and the ephemeral public key. (Note: HKDF errors currently cause a panic in v0.2.0).
         4.  Encrypts the `msg` using AES-256-GCM with a randomly generated 12-byte nonce.
     *   **Output:** Returns the ciphertext `Vec<u8>` on success, formatted as: `[ephemeral_public_key (32 bytes) | AES-GCM nonce (12 bytes) | ciphertext_with_AEAD_tag (variable)]`.
-    *   **Errors:** Returns `Err(Error)` for specific failures (see `Error` enum variants `EncryptionFailed`, `EncryptionFailedRng`). Other internal failures may panic (see note above).
+    *   **Errors:** Returns `Err(Error)` for specific failures (see `Error` enum variants `EncryptionFailed` and `InvalidPublicKeyBytes`). Other internal failures may panic (see note above).
 
 *   **`ecies_inst.decrypt(&self, receiver_sk: &StaticSecret, packed_msg: &[u8]) -> Result<Vec<u8>, Error>`**
     *   Decrypts the `packed_msg` (as produced by `encrypt`) using the recipient's `receiver_sk`.
@@ -43,7 +43,7 @@ The main struct for performing ECIES operations.
 
 These functions handle key creation and parsing from standard formats (PEM/DER - PKCS#8 v1, SubjectPublicKeyInfo). They transparently convert Ed25519 keys to their X25519 counterparts.
 
-*   **`generate_keypair<T: RngCore + CryptoRng>(csprng: &mut T) -> KeyPairDer`**
+*   **`generate_keypair<T: Rng + CryptoRng>(csprng: &mut T) -> KeyPairDer`**
     *   Generates a new X25519 key pair using the provided `csprng`.
     *   The private key is generated from a 32-byte random seed; this seed is what's stored in the PKCS#8 DER structure for X25519. The `StaticSecret` derived from this seed internally applies clamping.
     *   Returns a `KeyPairDer` struct containing the DER-encoded public (SubjectPublicKeyInfo) and private (PKCS#8 v1) keys.
@@ -80,18 +80,14 @@ These functions handle key creation and parsing from standard formats (PEM/DER -
 *   **`enum Error`**: Returned by `encrypt` and `decrypt`.
     *   Variants directly returned by `encrypt` or `decrypt` in v0.2.0:
         *   `EncryptionFailed`: AES-GCM encryption itself failed.
-        *   `EncryptionFailedRng`: The random number generator failed during nonce generation for AES.
         *   `DecryptionFailed`: AES-GCM decryption or authentication tag verification failed.
         *   `DecryptionFailedCiphertextShort`: The provided ciphertext was too short to contain necessary components (e.g., shorter than an ephemeral public key).
-    *   Other defined variants (potential in future versions or via other library uses, but less likely directly from `encrypt`/`decrypt` in v0.2.0 due to current panic behavior for related paths):
-        *   `InvalidPublicKeyBytes`: Indicates malformed public key bytes were encountered (more likely from direct use of `parse_public_key` if the input isn't from `generate_keypair`).
-        *   `InvalidSecretKeyBytes`: Indicates malformed secret key bytes (similar context to above).
+        *   `InvalidPublicKeyBytes`: The receiver's public key (in `encrypt`) or the ephemeral public key in the ciphertext (in `decrypt`) is a low-order point, so the X25519 shared secret is all zeros.
 
 *   **`enum KeyParsingError`** (from `parser` module): Returned by `parse_public_key` and `parse_private_key`.
     *   Variants:
         *   `InvalidDerPrefix`: The DER encoding does not start with the expected prefix for X25519/Ed25519 keys.
         *   `InvalidDerLength { expected: usize, actual: usize }`: The DER encoding has an incorrect total length.
-        *   `UnsupportedAlgorithm`: Defined in the enum, but current parsing logic for X25519/Ed25519 is specific; other OIDs would likely result in `InvalidDerPrefix`.
         *   `InvalidKeyBytes`: The key material itself is invalid (e.g., an Ed25519 point fails to decompress).
         *   `PemError(String)`: An error occurred during PEM decoding (e.g., invalid Base64).
         *   `InvalidPemTag { expected: String, actual: String }`: The PEM tag was not "PUBLIC KEY" or "PRIVATE KEY" as expected.

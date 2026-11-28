@@ -65,8 +65,6 @@ pub enum KeyParsingError {
   InvalidDerPrefix,
   #[error("Invalid DER length (expected {expected}, got {actual})")]
   InvalidDerLength { expected: usize, actual: usize },
-  #[error("Unsupported algorithm or OID")]
-  UnsupportedAlgorithm,
   #[error("Invalid key bytes (e.g., Ed25519 decompression failed)")]
   InvalidKeyBytes,
   #[error("PEM parsing error: {0}")]
@@ -249,7 +247,7 @@ pub fn parse_private_key(pem_or_der_bytes: &[u8]) -> Result<StaticSecret, KeyPar
 
 // --- Key Generation ---
 
-use rand_core::{CryptoRng, RngCore};
+use rand_core::{CryptoRng, Rng};
 
 /// Holds an X25519 key pair encoded in standard DER formats.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,7 +277,7 @@ impl KeyPairDer {
 /// Uses the provided cryptographic random number generator.
 pub fn generate_x25519_keypair_der<R>(rng: &mut R) -> KeyPairDer
 where
-  R: RngCore + CryptoRng,
+  R: Rng + CryptoRng,
 {
   // 1. Generate a random 32-byte seed
   let mut seed = [0u8; KEY_LEN];
@@ -309,8 +307,7 @@ where
 #[cfg(test)]
 mod tests {
   use super::*; // Import items from parent module
-  use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-  use ed25519_dalek::{SecretKey, SignatureError, SigningKey, VerifyingKey, SECRET_KEY_LENGTH};
+  use ed25519_dalek::{SecretKey, SigningKey, SECRET_KEY_LENGTH};
   use rand_chacha::{rand_core::SeedableRng, ChaCha8Rng}; // Deterministic RNG for tests
 
   // Helper to create a deterministic RNG for tests
@@ -420,6 +417,16 @@ mod tests {
     der.extend_from_slice(prefix);
     der.extend_from_slice(key_data);
     der
+  }
+
+  #[test]
+  fn ed25519_public_key_off_the_curve_is_rejected() {
+    let mut y = [0u8; KEY_LEN];
+    y[0] = 2;
+    let der = make_der(SPKI_ED25519_PREFIX, &y);
+    assert!(matches!(parse_public_key(&der), Err(KeyParsingError::InvalidKeyBytes)));
+    let pem = make_pem(PEM_PUBLIC_KEY_TAG, &der);
+    assert!(matches!(parse_public_key(pem.as_bytes()), Err(KeyParsingError::InvalidKeyBytes)));
   }
 
   // Helper to construct PEM strings manually

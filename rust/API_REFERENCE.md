@@ -1,8 +1,8 @@
-# ecies_25519 Rust API Reference (v0.2.0+)
+# ecies_25519 Rust API Reference (v0.3.0+)
 
-This document provides a quick reference for the public API of the `ecies_25519` Rust crate (as of v0.2.0).
+This document provides a quick reference for the public API of the `ecies_25519` Rust crate (as of v0.3.0).
 
-**Important Note on Error Handling (v0.2.0):**
+**Important Note on Error Handling (v0.3.0):**
 This version of the library has certain internal operations that will `panic` on failure rather than returning a `Result::Err`. Specifically:
 *   Errors during HKDF key derivation (used in both encryption and decryption) will cause a panic.
 *   Errors during the internal parsing of *ephemeral keys* generated during encryption will cause a panic.
@@ -20,9 +20,9 @@ The main struct for performing ECIES operations.
     *   Encrypts the byte slice `msg` for the recipient identified by `receiver_pub`.
     *   Requires a cryptographically secure random number generator `rng`.
     *   **Process:**
-        1.  Generates an ephemeral X25519 key pair internally for each encryption. (Note: Parsing these self-generated keys uses `.unwrap()` internally in v0.2.0, which would panic on an unexpected generation/parsing issue).
+        1.  Generates an ephemeral X25519 key pair internally for each encryption. (Note: Parsing these self-generated keys uses `.unwrap()` internally in v0.3.0, which would panic on an unexpected generation/parsing issue).
         2.  Performs X25519 ECDH with the `receiver_pub` and the ephemeral private key.
-        3.  Derives an AES-256-GCM key using HKDF-SHA256 from the ECDH shared secret and the ephemeral public key. (Note: HKDF errors currently cause a panic in v0.2.0).
+        3.  Derives an AES-256-GCM key using HKDF-SHA256 from the ECDH shared secret and the ephemeral public key. (Note: HKDF errors currently cause a panic in v0.3.0).
         4.  Encrypts the `msg` using AES-256-GCM with a randomly generated 12-byte nonce.
     *   **Output:** Returns the ciphertext `Vec<u8>` on success, formatted as: `[ephemeral_public_key (32 bytes) | AES-GCM nonce (12 bytes) | ciphertext_with_AEAD_tag (variable)]`.
     *   **Errors:** Returns `Err(Error)` for specific failures (see `Error` enum variants `EncryptionFailed` and `InvalidPublicKeyBytes`). Other internal failures may panic (see note above).
@@ -31,9 +31,9 @@ The main struct for performing ECIES operations.
     *   Decrypts the `packed_msg` (as produced by `encrypt`) using the recipient's `receiver_sk`.
     *   **Process:**
         1.  Checks if `packed_msg` is long enough to contain at least an ephemeral public key.
-        2.  Extracts the ephemeral public key from `packed_msg`. (Note: Conversion to `PublicKey` type may panic if the bytes are invalid in v0.2.0, e.g., all zeros).
-        3.  Performs X25519 ECDH with `receiver_sk` and the extracted ephemeral public key.
-        4.  Re-derives the AES key via HKDF-SHA256. (Note: HKDF errors currently cause a panic in v0.2.0).
+        2.  Extracts the ephemeral public key from `packed_msg`.
+        3.  Performs X25519 ECDH with `receiver_sk` and the extracted ephemeral public key. Returns `Error::InvalidPublicKeyBytes` if the ephemeral key is a low-order point (for example all zeros).
+        4.  Re-derives the AES key via HKDF-SHA256. (Note: HKDF errors currently cause a panic in v0.3.0).
         5.  Extracts the nonce and actual ciphertext from `packed_msg`.
         6.  Decrypts and authenticates the ciphertext using AES-256-GCM.
     *   **Output:** Returns the original plaintext `Vec<u8>` on success.
@@ -78,7 +78,7 @@ These functions handle key creation and parsing from standard formats (PEM/DER -
 ## Error Types
 
 *   **`enum Error`**: Returned by `encrypt` and `decrypt`.
-    *   Variants directly returned by `encrypt` or `decrypt` in v0.2.0:
+    *   Variants directly returned by `encrypt` or `decrypt` in v0.3.0:
         *   `EncryptionFailed`: AES-GCM encryption itself failed.
         *   `DecryptionFailed`: AES-GCM decryption or authentication tag verification failed.
         *   `DecryptionFailedCiphertextShort`: The provided ciphertext was too short to contain necessary components (e.g., shorter than an ephemeral public key).
